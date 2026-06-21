@@ -11101,3 +11101,4 @@
 /.venv/share/jupyter/nbextensions/pydeck/index.js.map
 /.venv/share/man/man1/ttx.1
 /.venv/pyvenv.cfg
+/.venv/
