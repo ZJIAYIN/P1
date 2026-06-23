@@ -32,7 +32,7 @@
     <connection id="d7e07c7f-8d25-4f12-959a-6c6613da9629">
       <console name="Connection" type="STANDARD" schema="crawler" session="Main"><![CDATA[select * from analysis;
 
-select count(*) from pages;]]></console>
+select * from pages;]]></console>
     </connection>
   </component>
   <component name="DBNavigator.Project.DatabaseEditorStateManager">

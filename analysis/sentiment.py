@@ -1,6 +1,14 @@
 """
 文本情感属性判定模块
-采用情感词典 + 否定词 + 程度副词规则
+
+采用情感词典 + 否定词 + 程度副词规则判定文本情感倾向。
+不依赖训练数据，使用词典匹配方式计算情感得分。
+
+算法流程：
+  1. 用 jieba 对文本分词
+  2. 逐词判断是否在情感词典中（正向词 > 0，负向词 < 0）
+  3. 检查前一个词是否为否定词（翻转极性）或程度副词（调整权重）
+  4. 综合计算最终得分 (-1~1) 并映射到 positive / negative / neutral 标签
 """
 
 import re
@@ -11,18 +19,23 @@ DICT_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "dictionaries")
 
 
 class SentimentAnalyzer:
-    """情感分析器"""
+    """情感分析器。
+
+    基于词典规则判断文本情感倾向，支持否定翻转和程度副词加权。
+    情感词典持久化在 sentiment_dict.csv 文件中，首次运行自动生成默认词典。
+    """
 
     def __init__(self):
+        """初始化情感分析器，加载情感词典和规则词表。"""
         # 情感词典 {词: 分数}  正向 > 0, 负向 < 0
         self.sentiment_dict = {}
-        # 否定词
+        # 否定词集合：修饰情感词时翻转其极性
         self.negation_words = {
             "不", "没", "无", "非", "莫", "勿", "别", "甭",
             "没有", "不是", "不会", "不能", "不要", "不太",
             "难以", "从未", "毫不", "从不", "并非", "绝非",
         }
-        # 程度副词 {词: 系数}
+        # 程度副词 {词: 系数}：修饰情感词时调整其强度
         self.degree_words = {
             "极其": 2.0, "极度": 2.0, "非常": 1.8, "十分": 1.8,
             "特别": 1.6, "相当": 1.5, "很": 1.4, "挺": 1.3,
@@ -34,7 +47,7 @@ class SentimentAnalyzer:
         self._load_sentiment_dict()
 
     def _load_sentiment_dict(self):
-        """加载情感词典"""
+        """从 CSV 文件加载情感词典，不存在则生成默认词典。"""
         dict_path = os.path.join(DICT_DIR, "sentiment_dict.csv")
         if os.path.exists(dict_path):
             with open(dict_path, "r", encoding="utf-8") as f:
@@ -51,8 +64,13 @@ class SentimentAnalyzer:
             self._save_dict()
 
     def _init_default_dict(self):
-        """初始化默认情感词典"""
-        # 正面词
+        """创建默认情感词典。
+
+        包含基础的正/负面情感词各约 50~60 个，覆盖日常表达中
+        常用的情感词汇。正向词分数 > 0，负向词分数 < 0，
+        分数绝对值表示情感强度（1.0~2.5）。
+        """
+        # 正面词（分数 1.0~2.5）
         positive = {
             "好": 1.5, "棒": 1.5, "优秀": 2.0, "完美": 2.5, "出色": 2.0,
             "精彩": 2.0, "喜欢": 1.5, "爱": 1.5, "美丽": 1.5, "漂亮": 1.5,
@@ -67,7 +85,7 @@ class SentimentAnalyzer:
             "好看": 1.5, "好用": 1.0, "好玩": 1.0, "好吃": 1.0, "好听": 1.0,
             "惊艳": 2.0, "震撼": 2.0, "感人": 1.5, "温馨": 1.5, "浪漫": 1.5,
         }
-        # 负面词
+        # 负面词（分数 -1.0~-2.5）
         negative = {
             "差": -1.5, "烂": -2.0, "糟糕": -2.0, "垃圾": -2.5, "恶心": -2.0,
             "讨厌": -1.5, "恨": -2.0, "丑": -1.5, "失败": -2.0, "落后": -1.5,
@@ -87,7 +105,7 @@ class SentimentAnalyzer:
         self.sentiment_dict.update(negative)
 
     def _save_dict(self):
-        """保存情感词典到文件"""
+        """将情感词典保存到 CSV 文件。"""
         dict_path = os.path.join(DICT_DIR, "sentiment_dict.csv")
         os.makedirs(os.path.dirname(dict_path), exist_ok=True)
         with open(dict_path, "w", encoding="utf-8", newline="") as f:
@@ -96,97 +114,105 @@ class SentimentAnalyzer:
                 writer.writerow([word, score])
 
     def analyze(self, text: str) -> dict:
-        """
-        情感分析主接口
-        返回: {
-            "score": -1~1 (负向→正向),
-            "label": "positive" | "negative" | "neutral",
-            "details": { 详细分析过程 }
-        }
+        """分析文本的情感倾向。
+
+        实现步骤：
+        1. 使用 jieba 对文本分词
+        2. 遍历每个词，判断是否在情感词典中
+        3. 检查前一个词是否为否定词（翻转情感极性）
+        4. 检查前一个词是否为程度副词（调整情感强度）
+        5. 计算加权得分并归一化到 -1~1
+
+        Args:
+            text: 待分析的中文文本
+
+        Returns:
+            dict: 分析结果，包含：
+                - score: 归一化情感得分 (-1~1)，正向为正，负向为负
+                - label: 情感标签 ("positive" / "negative" / "neutral")
+                - details: 详细分析过程，包含：
+                    - total_score: 原始总分
+                    - word_count: 匹配到的情感词数量
+                    - matched_words: 每个匹配到的情感词详情
         """
         if not text or not text.strip():
             return {"score": 0, "label": "neutral", "details": {}}
 
+        # 用 jieba 分词，在词级别上做情感判断
+        import jieba
+        words = jieba.lcut(text.strip())
+
         total_score = 0
         word_count = 0
         matched_words = []
-        negation_distance = 0  # 当前是否处于否定范围
-        degree_multiplier = 1.0
 
-        # 使用简单分词（空格/标点分隔）进行情感词定位
-        # 对中文，按字符切分后滑动窗口匹配
-        chars = text.strip()
-
+        # 逐词扫描，检查当前词是否被前一词（否定/程度）修饰
         i = 0
-        while i < len(chars):
-            # 检测程度副词（优先匹配长词）
-            degree_found = False
-            for word in sorted(self.degree_words.keys(), key=len, reverse=True):
-                if chars[i:i + len(word)] == word:
-                    degree_multiplier = self.degree_words[word]
-                    degree_found = True
-                    # 跳过已匹配的词
-                    # 但不移动 i，因为程度副词修饰后面的情感词
-                    break
+        while i < len(words):
+            word = words[i]
+            degree_mult = 1.0
+            negated = False
 
-            # 检测否定词
-            neg_found = False
-            for word in sorted(self.negation_words, key=len, reverse=True):
-                if chars[i:i + len(word)] == word:
-                    negation_distance = len(word) + 5  # 接下来5个字符内翻转
-                    neg_found = True
-                    i += len(word)
-                    break
+            # ---- 否定检测：前一个词是否是否定词 ----
+            if i >= 1:
+                prev = words[i - 1]
+                if prev in self.negation_words:
+                    negated = True
 
-            if degree_found or neg_found:
-                i += 1
-                continue
+            # ---- 双字否定检测：前两字组合是否构成否定 ----
+            if i >= 1:
+                prev = words[i - 1]
+                # 例如 "太差" → "不" + "太差" = "不太差"，双否定
+                if prev + word in self.negation_words:
+                    i += 1
+                    continue
+            if i >= 2:
+                prev2 = words[i - 2] + words[i - 1]
+                if prev2 in self.negation_words:
+                    negated = True
 
-            # 检测情感词
-            sent_found = False
-            for word in sorted(self.sentiment_dict.keys(), key=len, reverse=True):
-                if chars[i:i + len(word)] == word:
-                    score = self.sentiment_dict[word]
+            # ---- 情感词匹配 ----
+            if word in self.sentiment_dict:
+                base_score = self.sentiment_dict[word]
 
-                    # 应用否定翻转
-                    if negation_distance > 0:
-                        score = -score
-                        negation_distance -= 1
+                # ---- 程度副词检测：前一词是否是程度副词 ----
+                if i >= 1:
+                    prev = words[i - 1]
+                    if prev in self.degree_words:
+                        degree_mult = self.degree_words[prev]
+                if i >= 2:
+                    prev2 = words[i - 2]
+                    if prev2 in self.degree_words:
+                        # 如果程度副词前还有否定，如 "不是很好"
+                        if i >= 3 and words[i - 3] in self.negation_words:
+                            negated = True
+                        degree_mult = max(degree_mult, self.degree_words[prev2])
 
-                    # 应用程度副词
-                    score *= degree_multiplier
+                # 计算最终得分：基础分 × 程度系数（并处理否定翻转）
+                final_score = base_score * degree_mult
+                if negated:
+                    final_score = -final_score
 
-                    total_score += score
-                    word_count += 1
-                    matched_words.append({
-                        "word": word,
-                        "base_score": self.sentiment_dict[word],
-                        "negated": negation_distance > 0,
-                        "degree": degree_multiplier,
-                        "final_score": round(score, 4),
-                    })
+                total_score += final_score
+                word_count += 1
+                matched_words.append({
+                    "word": word,
+                    "base_score": base_score,
+                    "negated": negated,
+                    "degree": degree_mult,
+                    "final_score": round(final_score, 4),
+                })
 
-                    i += len(word)
-                    sent_found = True
-                    # 重置程度副词（只修饰最近的一个情感词）
-                    degree_multiplier = 1.0
-                    break
+            i += 1
 
-            if not sent_found:
-                # 没有匹配到任何词，继续下一个字符
-                if negation_distance > 0:
-                    negation_distance -= 1
-                i += 1
-
-        # 计算平均得分
+        # 归一化到 -1~1：平均分 / 2.0 再截断到 [-1, 1]
         if word_count > 0:
             avg_score = total_score / word_count
-            # 归一化到 -1~1
             normalized = max(-1.0, min(1.0, avg_score / 2.0))
         else:
             normalized = 0.0
 
-        # 标签判定
+        # 标签判定（阈值 0.1 用于过滤微弱情感）
         if normalized >= 0.1:
             label = "positive"
         elif normalized <= -0.1:
@@ -205,11 +231,22 @@ class SentimentAnalyzer:
         }
 
     def batch_analyze(self, texts: list[str]) -> list[dict]:
-        """批量情感分析"""
+        """批量分析多个文本的情感倾向。
+
+        Args:
+            texts: 待分析的文本列表
+
+        Returns:
+            list[dict]: 每个文本的分析结果
+        """
         return [self.analyze(t) for t in texts]
 
     def get_dictionary_stats(self) -> dict:
-        """获取词典统计信息"""
+        """获取情感词典的统计信息。
+
+        Returns:
+            dict: 词典统计，包含总词数、正/负面词数、程度副词数、否定词数
+        """
         pos = sum(1 for s in self.sentiment_dict.values() if s > 0)
         neg = sum(1 for s in self.sentiment_dict.values() if s < 0)
         return {
@@ -226,7 +263,13 @@ _default_analyzer = None
 
 
 def get_analyzer() -> SentimentAnalyzer:
-    """获取全局情感分析器"""
+    """获取全局唯一的情感分析器实例。
+
+    懒加载模式，首次调用时创建并缓存。
+
+    Returns:
+        SentimentAnalyzer: 全局情感分析器
+    """
     global _default_analyzer
     if _default_analyzer is None:
         _default_analyzer = SentimentAnalyzer()

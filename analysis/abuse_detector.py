@@ -32,6 +32,7 @@ class AbuseDetector:
             "滚", "滚蛋", "滚开", "闭嘴",
             "操你", "草你", "fuck", "shit",
             "人肉", "开盒", "曝光隐私",
+            "我要自杀","我要杀人"
         ]
 
     def detect(self, text: str) -> dict:
@@ -208,7 +209,7 @@ class AbuseDetector:
 
         # 恶意关键词命中
         hits = sum(1 for kw in self.malicious_keywords if kw.lower() in text_lower)
-        score += hits * 0.25
+        score += hits * 0.75
 
         # 攻击性标点（大量感叹号/问号可能是情绪化攻击）
         exclamation = text.count("！") + text.count("!")
